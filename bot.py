@@ -1,7 +1,6 @@
 import logging
 from telegram import (
-    Update, InlineKeyboardButton, InlineKeyboardMarkup,
-    ReplyKeyboardMarkup, ReplyKeyboardRemove
+    Update, InlineKeyboardButton, InlineKeyboardMarkup
 )
 from telegram.ext import (
     ApplicationBuilder, CommandHandler, CallbackQueryHandler,
@@ -10,7 +9,7 @@ from telegram.ext import (
 
 # ===== НАСТРОЙКИ =====
 TOKEN = "8245614097:AAFt3zlCZJaFCHDQVMBEm8BOjtRQ6sWPZzM"
-ADMIN_USERNAME = "kidloap"  # Ваш username без @
+ADMIN_USERNAME = "kidloap"
 # ======================
 
 logging.basicConfig(
@@ -18,19 +17,20 @@ logging.basicConfig(
     level=logging.INFO
 )
 
-# Состояния диалога заказа
-(NICKNAME, COLOR, DESCRIPTION, DETAIL, PAYMENT_SCREENSHOT) = range(5)
+NICKNAME, COLOR, DESCRIPTION, DETAIL, PAYMENT_SCREENSHOT = range(5)
 
-# Хранилище заказов: order_id -> данные заказа
 orders = {}
 order_counter = [0]
-
-# Хранилище: user_id -> chat_id (чтобы отправлять ответы)
 user_chats = {}
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Главное меню при /start"""
+    user = update.message.from_user
+    if user.username == ADMIN_USERNAME:
+        context.bot_data["admin_chat_id"] = update.message.chat_id
+
+    user_chats[user.id] = update.message.chat_id
+
     keyboard = InlineKeyboardMarkup([
         [InlineKeyboardButton("Заказать PFP 🧚‍♂️", callback_data="order_pfp")],
         [InlineKeyboardButton("Посмотреть цены 💵", callback_data="see_prices")]
@@ -44,7 +44,6 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Обработка нажатий на кнопки главного меню"""
     query = update.callback_query
     await query.answer()
 
@@ -65,21 +64,18 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def nickname_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Получаем никнейм"""
     context.user_data["nickname"] = update.message.text
     await update.message.reply_text("Выберите основной цвет 🎨")
     return COLOR
 
 
 async def color_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Получаем цвет"""
     context.user_data["color"] = update.message.text
     await update.message.reply_text("Опишите, что должно быть на вашей аватарке? 🖼")
     return DESCRIPTION
 
 
 async def description_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Получаем описание"""
     context.user_data["description"] = update.message.text
 
     keyboard = InlineKeyboardMarkup([
@@ -99,7 +95,6 @@ async def description_handler(update: Update, context: ContextTypes.DEFAULT_TYPE
 
 
 async def detail_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Получаем уровень детализации и показываем реквизиты"""
     query = update.callback_query
     await query.answer()
 
@@ -126,14 +121,11 @@ async def detail_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def payment_screenshot_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Получаем скриншот оплаты и отправляем всё админу"""
     user = update.message.from_user
     user_data = context.user_data
 
-    # Сохраняем chat_id пользователя
     user_chats[user.id] = update.message.chat_id
 
-    # Создаём заказ
     order_counter[0] += 1
     order_id = order_counter[0]
 
@@ -147,7 +139,6 @@ async def payment_screenshot_handler(update: Update, context: ContextTypes.DEFAU
         "price": user_data.get("price", 0),
     }
 
-    # Сохраняем фото
     if update.message.photo:
         orders[order_id]["photo_file_id"] = update.message.photo[-1].file_id
     elif update.message.document:
@@ -155,7 +146,6 @@ async def payment_screenshot_handler(update: Update, context: ContextTypes.DEFAU
     else:
         orders[order_id]["photo_file_id"] = None
 
-    # Формируем сообщение для админа
     admin_message = (
         f"📦 НОВЫЙ ЗАКАЗ #{order_id}\n"
         f"══════════════════\n"
@@ -170,15 +160,11 @@ async def payment_screenshot_handler(update: Update, context: ContextTypes.DEFAU
         f"Отклонить: /decline_{order_id}\n"
     )
 
-    # Ищем админа и отправляем ему
-    # Бот не может отправить сообщение по username напрямую,
-    # поэтому админ должен сначала написать /start боту
     admin_chat_id = context.bot_data.get("admin_chat_id")
 
     if admin_chat_id:
         await context.bot.send_message(chat_id=admin_chat_id, text=admin_message)
 
-        # Отправляем скриншот оплаты админу
         if orders[order_id].get("photo_file_id"):
             try:
                 await context.bot.send_photo(
@@ -187,16 +173,17 @@ async def payment_screenshot_handler(update: Update, context: ContextTypes.DEFAU
                     caption=f"💳 Скриншот оплаты к заказу #{order_id}"
                 )
             except Exception:
-                await context.bot.send_document(
-                    chat_id=admin_chat_id,
-                    document=orders[order_id]["photo_file_id"],
-                    caption=f"💳 Скриншот оплаты к заказу #{order_id}"
-                )
-    else:
-        await update.message.reply_text(
-            "⚠️ Админ ещё не активировал бота. "
-            "Заказ сохранён и будет отправлен позже."
-        )
+                try:
+                    await context.bot.send_document(
+                        chat_id=admin_chat_id,
+                        document=orders[order_id]["photo_file_id"],
+                        caption=f"💳 Скриншот оплаты к заказу #{order_id}"
+                    )
+                except Exception as e:
+                    await context.bot.send_message(
+                        chat_id=admin_chat_id,
+                        text=f"⚠️ Не удалось отправить скриншот: {e}"
+                    )
 
     await update.message.reply_text(
         "✅ Ваш заказ отправлен! Ожидайте подтверждения. 🌙"
@@ -207,27 +194,22 @@ async def payment_screenshot_handler(update: Update, context: ContextTypes.DEFAU
 
 
 async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Отмена заказа"""
-    await update.message.reply_text(
-        "❌ Заказ отменён.",
-        reply_markup=ReplyKeyboardRemove()
-    )
+    await update.message.reply_text("❌ Заказ отменён.")
     context.user_data.clear()
     return ConversationHandler.END
 
 
 async def accept_order(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Принять заказ (только для админа)"""
     user = update.message.from_user
     if user.username != ADMIN_USERNAME:
         await update.message.reply_text("⛔ У вас нет доступа.")
         return
 
-    text = update.message.text  # /accept_1
+    text = update.message.text
     try:
         order_id = int(text.split("_", 1)[1])
     except (IndexError, ValueError):
-        await update.message.reply_text("❌ Неверный формат. Используйте /accept_ID")
+        await update.message.reply_text("❌ Неверный формат.")
         return
 
     if order_id not in orders:
@@ -245,23 +227,22 @@ async def accept_order(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "Ожидаемое время выполнения заказа: от 1 до 2 дней. 🌙"
             )
         )
-        await update.message.reply_text(f"✅ Заказ #{order_id} принят. Клиент уведомлён.")
+        await update.message.reply_text(f"✅ Заказ #{order_id} принят.")
     else:
-        await update.message.reply_text("⚠️ Не удалось найти чат пользователя.")
+        await update.message.reply_text("⚠️ Чат пользователя не найден.")
 
 
 async def decline_order(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Отклонить заказ (только для админа)"""
     user = update.message.from_user
     if user.username != ADMIN_USERNAME:
         await update.message.reply_text("⛔ У вас нет доступа.")
         return
 
-    text = update.message.text  # /decline_1
+    text = update.message.text
     try:
         order_id = int(text.split("_", 1)[1])
     except (IndexError, ValueError):
-        await update.message.reply_text("❌ Неверный формат. Используйте /decline_ID")
+        await update.message.reply_text("❌ Неверный формат.")
         return
 
     if order_id not in orders:
@@ -280,24 +261,18 @@ async def decline_order(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "или скриншот оплаты некорректен."
             )
         )
-        await update.message.reply_text(f"❌ Заказ #{order_id} отклонён. Клиент уведомлён.")
+        await update.message.reply_text(f"❌ Заказ #{order_id} отклонён.")
     else:
-        await update.message.reply_text("⚠️ Не удалось найти чат пользователя.")
+        await update.message.reply_text("⚠️ Чат пользователя не найден.")
 
 
 async def send_pfp(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """
-    Отправить аватарку пользователю.
-    Формат: /AuroraPFP @username — ответом на фото
-    Только для админа.
-    """
     user = update.message.from_user
     if user.username != ADMIN_USERNAME:
         await update.message.reply_text("⛔ У вас нет доступа.")
         return
 
-    # Парсим username из команды
-    text = update.message.text  # /AuroraPFP @username
+    text = update.message.text
     parts = text.split()
     if len(parts) < 2:
         await update.message.reply_text(
@@ -308,17 +283,15 @@ async def send_pfp(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     target_username = parts[1].replace("@", "")
 
-    # Проверяем что это ответ на фото
     reply = update.message.reply_to_message
     if not reply or not reply.photo:
         await update.message.reply_text(
-            "❌ Отправьте команду ОТВЕТОМ на фото (reply на сообщение с фото)."
+            "❌ Отправьте команду ОТВЕТОМ на фото."
         )
         return
 
     photo_file_id = reply.photo[-1].file_id
 
-    # Ищем user_id по username в заказах
     target_user_id = None
     for oid, order in orders.items():
         if order.get("username", "").lower() == target_username.lower():
@@ -335,28 +308,13 @@ async def send_pfp(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(f"✅ Аватарка отправлена @{target_username}!")
     else:
         await update.message.reply_text(
-            f"❌ Пользователь @{target_username} не найден в заказах "
-            f"или не начинал диалог с ботом."
+            f"❌ Пользователь @{target_username} не найден."
         )
-
-
-async def register_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Регистрируем chat_id админа при /start"""
-    user = update.message.from_user
-    if user.username == ADMIN_USERNAME:
-        context.bot_data["admin_chat_id"] = update.message.chat_id
-
-
-async def post_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Вызывается вместе со start для регистрации админа"""
-    await register_admin(update, context)
-    await start(update, context)
 
 
 def main():
     app = ApplicationBuilder().token(TOKEN).build()
 
-    # Диалог заказа
     conv_handler = ConversationHandler(
         entry_points=[
             CallbackQueryHandler(button_handler, pattern="^(order_pfp|see_prices)$")
@@ -387,13 +345,9 @@ def main():
         fallbacks=[CommandHandler("cancel", cancel)],
     )
 
-    # Команда /start
-    app.add_handler(CommandHandler("start", post_start))
-
-    # Диалог заказа
+    app.add_handler(CommandHandler("start", start))
     app.add_handler(conv_handler)
 
-    # Команды принятия/отклонения (для админа)
     app.add_handler(MessageHandler(
         filters.Regex(r"^/accept_\d+$"), accept_order
     ))
@@ -401,11 +355,10 @@ def main():
         filters.Regex(r"^/decline_\d+$"), decline_order
     ))
 
-    # Команда отправки PFP
     app.add_handler(CommandHandler("AuroraPFP", send_pfp))
 
     print("🌙 Aurora PFP Bot запущен!")
-    app.run_polling()
+    app.run_polling(drop_pending_updates=True)
 
 
 if __name__ == "__main__":
